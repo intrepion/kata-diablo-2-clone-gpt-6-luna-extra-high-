@@ -4,10 +4,10 @@ const src='game.ts',inst=createInstrumenter({esModules:false,parserPlugins:['typ
 const js=ts.transpileModule(inst.instrumentSync(fs.readFileSync(require('node:path').join(__dirname,'..',src),'utf8'),src),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 const original=JSON.parse(JSON.stringify(inst.lastFileCoverage()));
 const combined=createCoverageMap({});
-function fixture(){
+function fixture({trace=false}={}){
   const frames=[],getList=new Map(),gradient={addColorStop(){}};
-  let primitives=0;
-  const ctx=new Proxy({}, {get(a,k){return a[k] ?? (String(k).includes('Gradient')?()=>gradient:()=>{primitives++;});}});
+  let primitives=0,forcedRoll;const canvasCalls=[];
+  const ctx=new Proxy({}, {get(a,k){return a[k] ?? (String(k).includes('Gradient')?()=>gradient:(...args)=>{primitives++;if(trace && (k==='fillText'||k==='fillRect'||k==='ellipse'))canvasCalls.push({method:k,args,fill:a.fillStyle});});}});
   class Node extends EventTarget{
     width=960;height=540;style={};dataset={};attrs={};classes=new Set();children=new Map();
     classList={add:k=>this.classes.add(k),remove:k=>this.classes.delete(k),toggle:(k,v)=>v?this.classes.add(k):this.classes.delete(k)};
@@ -21,13 +21,14 @@ function fixture(){
   }
   const get=id=>{if(!getList.has(id))getList.set(id,new Node());return getList.get(id);};
   const doc=new Node(),win=new Node();doc.getElementById=get;doc.createElement=()=>new Node();
-  let seed=135;const math=Object.create(Math);math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+  doc.querySelectorAll=selector=>selector==='[data-item]'?get('inventory-view').querySelectorAll(selector):[];
+  let seed=135;const math=Object.create(Math);math.random=()=>forcedRoll??((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
   const sandbox=vm.createContext({Math:math,window:win,document:doc,requestAnimationFrame:cb=>frames.push(cb),setTimeout:()=>1,clearTimeout(){},performance:{now:()=>0}});
   const anchor=js.lastIndexOf("})();"); assert.ok(anchor>0);
-  vm.runInContext(js.slice(0,anchor)+"globalThis.fixtureState=state;" /* fixture handoff after instrumenting exact source */+js.slice(anchor),sandbox);
+  vm.runInContext(js.slice(0,anchor)+"globalThis.fixtureState=state;globalThis.fixtureActions={attack,nearestEnemy,damageEnemy,killEnemy,onScreen,playSound,renderUI};" /* fixture handoff after instrumenting exact source */+js.slice(anchor),sandbox);
   const emit=(who,n,p={})=>{const e=Object.assign(new Event(n,{cancelable:true}),p);who.dispatchEvent(e);return e;};
   let t=100;
-  return {get,doc,win,emit,state:sandbox.fixtureState,click:id=>emit(get(id),'click'),key:code=>emit(doc,'keydown',{code}),draws:()=>primitives,
+  return {get,doc,win,emit,state:sandbox.fixtureState,actions:sandbox.fixtureActions,canvasCalls,roll:value=>{forcedRoll=value;},click:id=>emit(get(id),'click'),key:code=>emit(doc,'keydown',{code}),draws:()=>primitives,
     step(n=1){for(let i=0;i<n;i++){t+=40;const queued=frames.splice(0);assert.equal(queued.length,2);for(const cb of queued)cb(t);}},
     receipt(){const raw=JSON.parse(JSON.stringify(sandbox.__coverage__));assert.deepEqual(Object.keys(raw),[src]);for(const k of ['statementMap','fnMap','branchMap'])assert.deepEqual(raw[src][k],original[k]);combined.merge(raw);}
   };
